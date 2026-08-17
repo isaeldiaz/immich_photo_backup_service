@@ -4,6 +4,7 @@ config.json
 
 # Sync state contains real file paths and photo metadata
 sync_state.json
+sync_state.json.bak*
 
 # Logs contain real operational data
 logs/

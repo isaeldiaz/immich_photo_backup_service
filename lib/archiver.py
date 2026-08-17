@@ -16,11 +16,15 @@ class Archiver:
     def archive_assets(self, asset_ids: list[str], batch_size: int = 50) -> dict:
         """Archive *asset_ids* in batches, returning a stats dict.
 
-        Returns ``{"total": N, "archived": N, "errors": N}``.
+        Returns ``{"total": N, "archived": N, "errors": N, "archived_ids": [...]}``.
+
+        ``archived_ids`` lists only the IDs Immich confirmed, so callers can
+        avoid recording a failed batch as synced.
         """
         total = len(asset_ids)
         archived = 0
         errors = 0
+        archived_ids: list[str] = []
 
         for start in range(0, total, batch_size):
             batch = asset_ids[start : start + batch_size]
@@ -28,6 +32,7 @@ class Archiver:
             try:
                 self.api.archive_assets(batch)
                 archived += len(batch)
+                archived_ids.extend(batch)
                 log.info(
                     "Batch %d: archived %d assets (%d/%d)",
                     batch_num,
@@ -47,4 +52,9 @@ class Archiver:
             archived,
             errors,
         )
-        return {"total": total, "archived": archived, "errors": errors}
+        return {
+            "total": total,
+            "archived": archived,
+            "errors": errors,
+            "archived_ids": archived_ids,
+        }

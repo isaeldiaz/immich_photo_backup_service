@@ -138,9 +138,19 @@ def cmd_sync(config: Config, dry_run: bool = False, force_resync: bool = False, 
         api = ImmichAPI(base_url=base_url, api_key=api_key)
         archiver = Archiver(api=api)
 
-        # 4. Fetch unarchived assets for this user
+        # 4. Fetch unarchived assets for this user.
+        # Scope to the key's own owner: Immich's metadata search also returns
+        # partner-shared assets, which this key can read but not archive
+        # (400 "Not found or no asset.update access").
+        try:
+            my_id = api.get_my_user().get("id")
+        except Exception as exc:
+            logger.error("Could not identify the user for this API key: %s", exc)
+            stats["errors"] += 1
+            continue
+
         logger.info("Fetching unarchived assets...")
-        assets = api.get_all_unarchived_assets()
+        assets = api.get_all_unarchived_assets(owner_id=my_id)
 
         # Only process upload library assets (libraryId is None).
         # External library assets are already on the NAS — syncing them would
@@ -171,10 +181,25 @@ def cmd_sync(config: Config, dry_run: bool = False, force_resync: bool = False, 
             return user_cache[owner_id]
 
         ids_to_archive: list[str] = []
+        # Staged state entries, committed only for assets Immich confirms archived.
+        pending_state: dict[str, dict] = {}
 
         for i, asset in enumerate(assets, 1):
             asset_id = asset.get("id")
             original_path = asset.get("originalPath", "")
+            owner_id = asset.get("ownerId", "unknown")
+
+            # Guard: never attempt to archive an asset this key does not own —
+            # Immich rejects the request and the whole 50-asset batch fails with
+            # it. Redundant with the owner filter in get_all_unarchived_assets(),
+            # kept because the fetch logic is what is most likely to change.
+            if owner_id != my_id:
+                logger.warning(
+                    "[%d/%d] Skipping asset owned by another user (%s): %s",
+                    i, len(assets), owner_id, original_path,
+                )
+                stats["skipped"] += 1
+                continue
 
             # Skip already-synced unless forced
             if not force_resync and asset_id in synced_files:
@@ -201,7 +226,6 @@ def cmd_sync(config: Config, dry_run: bool = False, force_resync: bool = False, 
                 continue
 
             # 4c. Get user name
-            owner_id = asset.get("ownerId", "unknown")
             user_name = get_user_name(owner_id)
 
             # 4d. Organize file
@@ -237,10 +261,12 @@ def cmd_sync(config: Config, dry_run: bool = False, force_resync: bool = False, 
                     stats["new_files"] += 1
                     logger.info("[%d/%d] Copied: %s -> %s", i, len(assets), host_path, result["target_path"])
 
-                # 4e. Collect for archiving
+                # 4e. Collect for archiving. The state entry is staged rather
+                # than written now: recording an asset that then fails to
+                # archive would make the next run skip it forever.
                 ids_to_archive.append(asset_id)
 
-                synced_files[asset_id] = {
+                pending_state[asset_id] = {
                     "original_path": original_path,
                     "target_path": str(result["target_path"]),
                     "sync_time": datetime.now().isoformat(),
@@ -252,6 +278,19 @@ def cmd_sync(config: Config, dry_run: bool = False, force_resync: bool = False, 
             archive_stats = archiver.archive_assets(ids_to_archive)
             stats["errors"] += archive_stats["errors"]
             stats["archived"] += archive_stats["archived"]
+
+            # 5a. Commit state only for confirmed archives, so a failed batch is
+            # retried on the next run instead of being stranded as "synced".
+            for archived_id in archive_stats["archived_ids"]:
+                synced_files[archived_id] = pending_state[archived_id]
+
+            not_archived = len(ids_to_archive) - len(archive_stats["archived_ids"])
+            if not_archived:
+                logger.warning(
+                    "%d asset(s) copied to NAS but not archived; left out of "
+                    "sync state and will be retried next run",
+                    not_archived,
+                )
 
     # 6. Save state
     if not dry_run:

@@ -36,19 +36,37 @@ class ImmichAPI:
     def _url(self, path: str) -> str:
         return f"{self.base_url}{path}"
 
+    @staticmethod
+    def _raise_for_status(resp: requests.Response) -> None:
+        """Raise on HTTP errors, folding the response body into the message.
+
+        Immich reports the actual reason in the JSON body (e.g. "Not found or no
+        asset.update access"); a bare "400 Client Error: Bad Request" is not
+        diagnosable on its own.
+        """
+        try:
+            resp.raise_for_status()
+        except requests.HTTPError as exc:
+            body = resp.text.strip()
+            if not body:
+                raise
+            raise requests.HTTPError(
+                f"{exc}: {body[:500]}", response=resp, request=resp.request
+            ) from None
+
     def _get(self, path: str, **kwargs) -> requests.Response:
         resp = self._session.get(self._url(path), **kwargs)
-        resp.raise_for_status()
+        self._raise_for_status(resp)
         return resp
 
     def _post(self, path: str, **kwargs) -> requests.Response:
         resp = self._session.post(self._url(path), **kwargs)
-        resp.raise_for_status()
+        self._raise_for_status(resp)
         return resp
 
     def _put(self, path: str, **kwargs) -> requests.Response:
         resp = self._session.put(self._url(path), **kwargs)
-        resp.raise_for_status()
+        self._raise_for_status(resp)
         return resp
 
     # ------------------------------------------------------------------
@@ -90,7 +108,7 @@ class ImmichAPI:
             json={"name": name},
             headers={"Authorization": f"Bearer {access_token}"},
         )
-        resp.raise_for_status()
+        self._raise_for_status(resp)
         return resp.json()["secret"]
 
     # ------------------------------------------------------------------
@@ -104,6 +122,10 @@ class ImmichAPI:
     def get_user(self, user_id: str) -> dict:
         """Get a single user by ID."""
         return self._get(f"/api/users/{user_id}").json()
+
+    def get_my_user(self) -> dict:
+        """Get the user that owns this API key."""
+        return self._get("/api/users/me").json()
 
     def create_user(self, email: str, password: str, name: str) -> dict:
         """Create a new user (admin endpoint)."""
@@ -133,13 +155,26 @@ class ImmichAPI:
             body["ownerId"] = owner_id
         return self._post("/api/search/metadata", json=body).json()
 
-    def get_all_unarchived_assets(self) -> list[dict]:
-        """Paginate through all unarchived assets and return a flat list."""
+    def get_all_unarchived_assets(self, owner_id: str | None = None) -> list[dict]:
+        """Paginate through all unarchived assets and return a flat list.
+
+        Pass *owner_id* to keep only assets owned by that user. This matters
+        because ``/api/search/metadata`` also returns **partner-shared** assets:
+        this key can read them but cannot archive them, and Immich answers such
+        an attempt with ``400 Not found or no asset.update access``.
+
+        The filtering is done client-side on purpose. Immich (verified on 2.7.2)
+        strips unknown properties from the search DTO rather than rejecting them,
+        so an ``ownerId`` in the request body is silently ignored — it returns
+        partner assets regardless. The field is still sent so that a future
+        server which honours it can narrow the query, but the local filter is
+        what actually guarantees the result.
+        """
         all_items: list[dict] = []
         page = 1
 
         while True:
-            data = self.search_assets(is_archived=False, page=page)
+            data = self.search_assets(is_archived=False, owner_id=owner_id, page=page)
             assets_section = data.get("assets", {})
             items = assets_section.get("items", [])
             all_items.extend(items)
@@ -149,6 +184,17 @@ class ImmichAPI:
                 break
             page = int(next_page)
             log.debug("Fetching unarchived assets page %d", page)
+
+        if owner_id is not None:
+            owned = [a for a in all_items if a.get("ownerId") == owner_id]
+            if len(owned) != len(all_items):
+                log.info(
+                    "Retrieved %d unarchived assets (%d owned, %d partner-shared, skipped)",
+                    len(all_items), len(owned), len(all_items) - len(owned),
+                )
+            else:
+                log.info("Retrieved %d unarchived assets", len(owned))
+            return owned
 
         log.info("Retrieved %d unarchived assets", len(all_items))
         return all_items
