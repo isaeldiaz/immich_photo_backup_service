@@ -132,6 +132,26 @@ def cmd_sync(config: Config, dry_run: bool = False, force_resync: bool = False, 
         "archived": 0,
     }
 
+    def _print_user_summary(label: str, user_stats: dict, folder_new: dict, folder_dupes: dict) -> None:
+        """Print one user's summary line and per-folder breakdown."""
+        total = (
+            user_stats["new_files"]
+            + user_stats["duplicates"]
+            + user_stats["skipped"]
+            + user_stats["errors"]
+        )
+        logger.info(
+            "User %r: %d assets -> %d new, %d duplicates, %d skipped, %d errors",
+            label, total,
+            user_stats["new_files"], user_stats["duplicates"],
+            user_stats["skipped"], user_stats["errors"],
+        )
+        for folder in sorted(set(folder_new) | set(folder_dupes)):
+            logger.info(
+                "  %s: %d new, %d duplicates",
+                folder, folder_new.get(folder, 0), folder_dupes.get(folder, 0),
+            )
+
     logger.info("Syncing %d user(s)...", len(api_keys))
 
     for api_key in api_keys:
@@ -147,6 +167,11 @@ def cmd_sync(config: Config, dry_run: bool = False, force_resync: bool = False, 
         except Exception as exc:
             logger.error("Could not identify the user for this API key: %s", exc)
             stats["errors"] += 1
+            _print_user_summary(
+                "<unknown user (lookup failed)>",
+                {"new_files": 0, "duplicates": 0, "skipped": 0, "errors": 1},
+                {}, {},
+            )
             continue
 
         logger.info("Fetching unarchived assets...")
@@ -165,7 +190,6 @@ def cmd_sync(config: Config, dry_run: bool = False, force_resync: bool = False, 
 
         if not assets:
             logger.info("No unarchived assets for this user. Skipping.")
-            continue
 
         # User lookup cache (per API key, scoped to this user's session)
         user_cache: dict[str, str] = {}
@@ -184,6 +208,18 @@ def cmd_sync(config: Config, dry_run: bool = False, force_resync: bool = False, 
         # Staged state entries, committed only for assets Immich confirms archived.
         pending_state: dict[str, dict] = {}
 
+        # Per-user counters (global `stats` still aggregates all users).
+        user_stats = {"new_files": 0, "duplicates": 0, "skipped": 0, "errors": 0}
+        folder_new: dict[str, int] = {}
+        folder_dupes: dict[str, int] = {}
+
+        def _rel_folder(target: Path) -> str:
+            """Folder of a copied file, relative to the NAS base dir."""
+            try:
+                return str(target.parent.relative_to(target_base_dir))
+            except ValueError:
+                return str(target.parent)
+
         for i, asset in enumerate(assets, 1):
             asset_id = asset.get("id")
             original_path = asset.get("originalPath", "")
@@ -199,11 +235,13 @@ def cmd_sync(config: Config, dry_run: bool = False, force_resync: bool = False, 
                     i, len(assets), owner_id, original_path,
                 )
                 stats["skipped"] += 1
+                user_stats["skipped"] += 1
                 continue
 
             # Skip already-synced unless forced
             if not force_resync and asset_id in synced_files:
                 stats["skipped"] += 1
+                user_stats["skipped"] += 1
                 continue
 
             # 4a. Map container path to host path
@@ -214,6 +252,7 @@ def cmd_sync(config: Config, dry_run: bool = False, force_resync: bool = False, 
                     i, len(assets), original_path,
                 )
                 stats["errors"] += 1
+                user_stats["errors"] += 1
                 continue
 
             # 4b. Verify file exists on disk
@@ -223,6 +262,7 @@ def cmd_sync(config: Config, dry_run: bool = False, force_resync: bool = False, 
                     i, len(assets), host_path, original_path,
                 )
                 stats["errors"] += 1
+                user_stats["errors"] += 1
                 continue
 
             # 4c. Get user name
@@ -238,28 +278,38 @@ def cmd_sync(config: Config, dry_run: bool = False, force_resync: bool = False, 
                 except Exception as exc:
                     logger.error("[%d/%d] Hash error for %s: %s", i, len(assets), host_path, exc)
                     stats["errors"] += 1
+                    user_stats["errors"] += 1
                     continue
 
                 if is_dup:
                     stats["duplicates"] += 1
-                    logger.info("[%d/%d] Would skip (duplicate): %s", i, len(assets), host_path)
+                    user_stats["duplicates"] += 1
+                    logger.debug("[%d/%d] Would skip (duplicate): %s", i, len(assets), host_path)
                 else:
                     stats["new_files"] += 1
-                    logger.info("[%d/%d] Would copy: %s -> user=%s", i, len(assets), host_path, user_name)
+                    user_stats["new_files"] += 1
+                    logger.debug("[%d/%d] Would copy: %s -> user=%s", i, len(assets), host_path, user_name)
             else:
                 try:
                     result = organizer.organize_file(host_path, user_name, exif_date=exif_date)
                 except Exception as exc:
                     logger.error("[%d/%d] Failed to organize %s: %s", i, len(assets), host_path, exc)
                     stats["errors"] += 1
+                    user_stats["errors"] += 1
                     continue
 
                 if result["is_duplicate"]:
                     stats["duplicates"] += 1
-                    logger.info("[%d/%d] Duplicate: %s (hash %s)", i, len(assets), host_path, result["hash"])
+                    user_stats["duplicates"] += 1
+                    folder = _rel_folder(result["target_path"])
+                    folder_dupes[folder] = folder_dupes.get(folder, 0) + 1
+                    logger.debug("[%d/%d] Duplicate: %s (hash %s)", i, len(assets), host_path, result["hash"])
                 else:
                     stats["new_files"] += 1
-                    logger.info("[%d/%d] Copied: %s -> %s", i, len(assets), host_path, result["target_path"])
+                    user_stats["new_files"] += 1
+                    folder = _rel_folder(result["target_path"])
+                    folder_new[folder] = folder_new.get(folder, 0) + 1
+                    logger.debug("[%d/%d] Copied: %s -> %s", i, len(assets), host_path, result["target_path"])
 
                 # 4e. Collect for archiving. The state entry is staged rather
                 # than written now: recording an asset that then fails to
@@ -291,6 +341,9 @@ def cmd_sync(config: Config, dry_run: bool = False, force_resync: bool = False, 
                     "sync state and will be retried next run",
                     not_archived,
                 )
+
+        # Per-user summary
+        _print_user_summary(get_user_name(my_id), user_stats, folder_new, folder_dupes)
 
     # 6. Save state
     if not dry_run:

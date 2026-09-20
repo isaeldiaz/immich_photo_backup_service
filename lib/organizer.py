@@ -124,7 +124,7 @@ class FileOrganizer:
 
         # Duplicate check
         if self.hasher.is_duplicate(file_hash):
-            logger.info("Duplicate detected, skipping: %s (hash %s)", source, file_hash)
+            logger.debug("Duplicate detected, skipping: %s (hash %s)", source, file_hash)
             return {
                 "target_path": self.hasher._hash_index[file_hash],
                 "hash": file_hash,
@@ -282,12 +282,12 @@ class FileOrganizer:
         Raises ``RuntimeError`` on failure.
         """
         if target.exists():
-            logger.info("Target already exists, skipping copy: %s", target)
+            logger.debug("Target already exists, skipping copy: %s", target)
             return
 
         target.parent.mkdir(parents=True, exist_ok=True)
 
-        logger.info("Copying %s -> %s", source, target)
+        logger.debug("Copying %s -> %s", source, target)
         shutil.copy2(source, target)
 
         if self.verify_copies:

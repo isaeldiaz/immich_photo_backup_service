@@ -73,7 +73,7 @@ class FileHasher:
 
             file_hash = self.get_hash_from_filename(file_path.name)
             if file_hash is None:
-                logger.info("No hash in filename, calculating: %s", file_path.name)
+                logger.debug("No hash in filename, calculating: %s", file_path.name)
                 file_hash = self.calculate_hash(file_path)
 
             if file_hash in hash_index:
@@ -84,7 +84,7 @@ class FileHasher:
                 hash_index[file_hash] = file_path
 
             if file_count % 100 == 0:
-                logger.info("Processed %d files...", file_count)
+                logger.debug("Processed %d files...", file_count)
 
         logger.info("Hash index built: %d unique files from %d total", len(hash_index), file_count)
         self._hash_index = hash_index
