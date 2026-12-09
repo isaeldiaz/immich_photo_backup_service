@@ -31,6 +31,11 @@ Archiver.archive_assets(ids)
   -> batched PUT /api/assets {ids, visibility:"archive"}
 
 save sync_state.json
+
+if files were copied or archived:
+  scan_external_library()
+    -> GET  /api/libraries            (admin key)
+    -> POST /api/libraries/{id}/scan  (async; non-fatal)
 ```
 
 ## Path mapping

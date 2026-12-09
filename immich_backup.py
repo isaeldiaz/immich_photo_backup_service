@@ -5,9 +5,10 @@ Immich Backup System
 CLI entry point for syncing photos from Immich to a NAS-backed external library.
 
 Commands:
-  sync      - List unarchived assets, copy to NAS, archive in Immich
-  status    - Show configuration, last sync time, and statistics
-  organize  - Rename existing NAS files with hash suffixes
+  sync          - List unarchived assets, copy to NAS, archive in Immich
+  status        - Show configuration, last sync time, and statistics
+  scan-library  - Trigger an Immich external library rescan
+  organize      - Rename existing NAS files with hash suffixes
 """
 
 import argparse
@@ -77,10 +78,114 @@ def map_container_path(container_path: str, mappings: dict) -> Path:
 
 
 # ------------------------------------------------------------------
+# External library scanning
+# ------------------------------------------------------------------
+
+def _resolve_admin_api_key(config: Config, api_keys: list[str]) -> str | None:
+    """Return the API key used for admin-only library operations.
+
+    ``immich.admin_api_key`` takes precedence. When it is absent we fall back
+    to the first configured key, preserving the historical behaviour of the
+    ``scan-library`` command. A non-admin fallback key makes ``list_libraries``
+    fail with 403, which callers treat as a non-fatal warning.
+    """
+    admin_key = config.get("immich.admin_api_key")
+    if admin_key:
+        return admin_key
+    return api_keys[0] if api_keys else None
+
+
+def _should_scan_libraries(
+    config: Config,
+    *,
+    dry_run: bool,
+    cli_enabled: bool,
+    stats: dict,
+) -> bool:
+    """Decide whether ``sync`` should trigger an external library scan.
+
+    A scan is only useful when something changed on the NAS: either a file was
+    copied (``new_files``) or an asset was archived because its content is
+    already present (``archived``). The latter also covers a copy whose archive
+    request failed, since the file still landed on the NAS.
+    """
+    if dry_run or not cli_enabled:
+        return False
+    if not config.get("sync.scan_library_after_sync", True):
+        return False
+    return stats.get("new_files", 0) > 0 or stats.get("archived", 0) > 0
+
+
+def trigger_library_scan(config: Config, api_keys: list[str], logger=None) -> bool:
+    """Trigger an incremental scan of every external library.
+
+    Returns True when every scan request was accepted, False otherwise.
+    Callers must treat False as non-fatal: the files are already on the NAS and
+    Immich will pick them up on its next scheduled scan regardless.
+    """
+    logger = logger or get_logger("immich_backup")
+    api_key = _resolve_admin_api_key(config, api_keys)
+    if not api_key:
+        logger.warning("No API key available to trigger an external library scan.")
+        return False
+
+    try:
+        api = ImmichAPI(base_url=config.get("immich.api_url"), api_key=api_key)
+        libraries = api.list_libraries()
+    except Exception as exc:
+        logger.warning(
+            "Could not list external libraries: %s (set immich.admin_api_key "
+            "to an admin key if this is a permission error)",
+            exc,
+        )
+        return False
+
+    if not libraries:
+        logger.info("No external libraries found; nothing to scan.")
+        return True
+
+    triggered = 0
+    failed = 0
+    for lib in libraries:
+        lid = lib.get("id")
+        if not lid:
+            logger.warning("Skipping library entry without an id: %r", lib)
+            failed += 1
+            continue
+        name = lib.get("name", lid)
+        try:
+            api.scan_library(
+                lid, refresh_modified_files=False, refresh_all_files=False
+            )
+        except Exception as exc:
+            logger.warning(
+                "Could not trigger scan for library %r (%s): %s", name, lid, exc
+            )
+            failed += 1
+            continue
+        logger.info("Triggered external library scan: %s (%s)", name, lid)
+        triggered += 1
+
+    if triggered:
+        logger.info(
+            "External library scan queued for %d library(ies); new files appear "
+            "once Immich finishes importing them.",
+            triggered,
+        )
+    return failed == 0
+
+
+# ------------------------------------------------------------------
 # Commands
 # ------------------------------------------------------------------
 
-def cmd_sync(config: Config, dry_run: bool = False, force_resync: bool = False, state_file: Path = None) -> bool:
+def cmd_sync(
+    config: Config,
+    dry_run: bool = False,
+    force_resync: bool = False,
+    state_file: Path = None,
+    scan_library: bool = True,
+) -> bool:
     """Main sync workflow: list unarchived -> hash -> copy to NAS -> archive."""
     logger = get_logger("immich_backup")
     logger.info("Starting sync operation (dry_run=%s, force_resync=%s)", dry_run, force_resync)
@@ -352,6 +457,17 @@ def cmd_sync(config: Config, dry_run: bool = False, force_resync: bool = False, 
         state["last_sync_time"] = datetime.now().isoformat()
         save_state(state, state_file)
 
+    # 7. Ask Immich to import the freshly copied files into the external
+    # library. This is best-effort: sync has already succeeded, and Immich's
+    # own scheduled scan will eventually pick the files up anyway.
+    if _should_scan_libraries(
+        config, dry_run=dry_run, cli_enabled=scan_library, stats=stats
+    ):
+        try:
+            trigger_library_scan(config, api_keys, logger=logger)
+        except Exception as exc:
+            logger.warning("Unexpected error triggering library scan (ignored): %s", exc)
+
     # Summary
     logger.info("--- Sync Summary ---")
     logger.info("Total assets:  %d", stats["total_assets"])
@@ -541,7 +657,10 @@ def cmd_scan_library(
         logger.error("No API keys configured.")
         return False
 
-    api = ImmichAPI(base_url=config.get("immich.api_url"), api_key=api_keys[0])
+    api = ImmichAPI(
+        base_url=config.get("immich.api_url"),
+        api_key=_resolve_admin_api_key(config, api_keys),
+    )
 
     if not api.ping():
         logger.error("Cannot reach Immich server at %s", config.get("immich.api_url"))
@@ -595,6 +714,8 @@ def build_parser() -> argparse.ArgumentParser:
     sync_parser = subparsers.add_parser("sync", help="List unarchived assets, copy to NAS, archive in Immich")
     sync_parser.add_argument("--dry-run", action="store_true", help="Show what would be done without making changes")
     sync_parser.add_argument("--force-resync", action="store_true", help="Re-process already-synced assets")
+    sync_parser.add_argument("--no-scan", action="store_true",
+        help="Do not trigger an external library scan after syncing")
 
     # status
     subparsers.add_parser("status", help="Show config, last sync time, and statistics")
@@ -650,7 +771,13 @@ def main() -> int:
     try:
         if args.command == "sync":
             force_resync = getattr(args, "force_resync", False)
-            success = cmd_sync(config, dry_run=dry_run, force_resync=force_resync, state_file=state_file)
+            success = cmd_sync(
+                config,
+                dry_run=dry_run,
+                force_resync=force_resync,
+                state_file=state_file,
+                scan_library=not getattr(args, "no_scan", False),
+            )
         elif args.command == "scan-library":
             success = cmd_scan_library(
                 config,

@@ -10,6 +10,7 @@ Access via `Config.get("section.key", default)`.
 |---|---|---|
 | `api_url` | `http://localhost:2283` | Host-side port (NOT container port 3001) |
 | `api_key` | `YOUR_IMMICH_API_KEY` | Immich API key |
+| `admin_api_key` | `YOUR_ADMIN_API_KEY` | Admin key used for library scans; falls back to the first `api_keys` entry |
 | `data_dir` | `/path/to/immich/upload` | Immich upload volume root |
 | `backup_dir` | `/path/to/immich/upload/backups` | DB backup location (legacy) |
 | `backup_source` | `native` | Unused in main flow |
@@ -32,6 +33,7 @@ Access via `Config.get("section.key", default)`.
 | `hash_length` | `12` | Hex characters embedded in filenames |
 | `verify_copies` | `true` | Re-hash after copy to detect corruption |
 | `archive_originals` | `true` | Unused flag (archiving always runs) |
+| `scan_library_after_sync` | `true` | Trigger an Immich external library scan when files were copied/archived. Disable with `--no-scan` |
 
 ## `archive`
 

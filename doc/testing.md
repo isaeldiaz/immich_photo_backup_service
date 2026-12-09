@@ -26,6 +26,7 @@ tests/
   test_immich_api.py   -- ImmichAPI: ping, asset search, archive (sandbox)
   test_archiver.py     -- Archiver: batch archiving (sandbox)
   test_sync.py         -- end-to-end sync workflow (sandbox)
+  test_library_scan.py -- post-sync external library scan hook (unit, fakes)
 ```
 
 ## Markers

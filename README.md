@@ -54,6 +54,12 @@ Your Immich API key can be generated at **Account Settings > API Keys** in the I
 # Copy new assets to NAS and archive them in Immich
 python immich_backup.py sync
 
+# Same, but do not trigger an external library scan afterwards
+python immich_backup.py sync --no-scan
+
+# Trigger an Immich external library rescan manually
+python immich_backup.py scan-library
+
 # Preview what would be synced without making any changes
 python immich_backup.py sync --dry-run
 

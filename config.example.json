@@ -5,6 +5,7 @@
     "backup_dir": "/path/to/immich/upload/backups",
     "api_url": "http://localhost:2283",
     "api_key": "YOUR_IMMICH_API_KEY",
+    "admin_api_key": "YOUR_ADMIN_API_KEY",
     "docker_path_mappings": {
       "/mnt/media/photos": "/path/to/your/external/library",
       "/usr/src/app/upload/upload": "/path/to/immich/upload/upload"
@@ -20,7 +21,8 @@
     "hash_algorithm": "sha256",
     "hash_length": 12,
     "verify_copies": true,
-    "archive_originals": true
+    "archive_originals": true,
+    "scan_library_after_sync": true
   },
   "archive": {
     "retention_days": 7,
